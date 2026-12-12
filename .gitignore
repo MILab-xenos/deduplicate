@@ -1,0 +1,20 @@
+# Ignore everything at project root by default
+/*
+
+# Only track repo config, README, seg/, and dedup/
+!.gitignore
+!.gitattributes
+!README.md
+!seg/
+!dedup/
+
+# Only track .pt checkpoints inside outputs/
+seg/outputs/*
+!seg/outputs/*.pt
+dedup/outputs/*
+!dedup/outputs/*.pt
+
+# Python & Jupyter artifacts
+**/__pycache__/
+**/*.py[cod]
+**/.ipynb_checkpoints/
