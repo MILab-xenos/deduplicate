@@ -12,6 +12,7 @@
 ```text
 .
 ├── config.yaml                # 推理与服务统一配置（路径、seg/dedup 推理参数、在线阈值、Flask 参数）
+├── requirements.txt           # Python 依赖清单（核心推理、Flask 服务、Notebook 测试）
 ├── testapi.ipynb              # Flask 全部 5 个接口的端到端测试（12 张 external 底片，带实跑输出）
 ├── DATASETS/
 │   ├── data/                  # 原始带标注底片（Ding / small / normal）
@@ -52,10 +53,53 @@
 
 ## 2. 环境依赖与统一配置
 
-已验证运行环境：Linux、Python `3.13`、PyTorch `2.11 + CUDA`、`timm 0.9.2`、`opencv-python`、`Pillow`、`numpy`、`PyYAML`、`Flask`、`requests`。
+### 2.1 环境安装
 
-> - 若运行环境无法直连 HuggingFace，下载预训练权重时设置 `HF_ENDPOINT=https://hf-mirror.com`；本地已有缓存后可设置 `HF_HUB_OFFLINE=1` 离线加载。
-> - 所有脚本（`seg/*.py`、`dedup/*.py`、`service/app.py`）与 Notebook 均默认读取根目录 `config.yaml`（可通过 `--config` 指定其他配置文件，命令行显式传参会覆盖配置默认值）。
+已验证运行环境：Linux、Python `3.13`、PyTorch `2.11.0 (CUDA)`、`timm 0.9.2`、`opencv-python 4.13`、`Flask 3.1`。
+
+```bash
+# 1. 如需 GPU 加速，建议先按本机 CUDA 驱动安装对应版本的 torch / torchvision
+# 2. 安装项目依赖
+pip install -r requirements.txt
+```
+
+> - 下载 `timm` 预训练权重时若无法直连 HuggingFace，可设置 `HF_ENDPOINT=https://hf-mirror.com`；本地已有缓存后可设置 `HF_HUB_OFFLINE=1` 离线加载（推理阶段加载本地 `.pt` 权重时 `pretrained=False`，不触发联网下载）。
+
+### 2.2 统一推理配置（`config.yaml`）
+
+根目录 `config.yaml` 只维护**推理与服务部署**用到的参数（训练超参留在各 `train.py` 命令行参数中）。所有脚本（`seg/*.py`、`dedup/*.py`、`service/app.py`）与 Notebook 均默认读取该文件；相对路径均相对于 `config.yaml` 所在项目根目录解析。
+
+**参数优先级**：`命令行显式传参` > `config.yaml` > `脚本内置默认值`（各脚本均支持 `--config <path>` 指定其他配置文件）。
+
+| 分组 | 配置项 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **`paths`** | `dup_data_dir` | `DATASETS/data_duplicate` | 内部去重评测底片目录 |
+| | `external_dir` | `DATASETS/external` | 外部验证底片目录（含 16-bit TIF） |
+| | `external_label_file` | `DATASETS/external/相同.txt` | 外部验证集 GT 重片对文件 |
+| | `strip_cache_dir` | `ai_cache/dup_strips` | `dedup/eval.py` 裁切焊缝条带的磁盘缓存目录 |
+| **`seg`** | `ckpt_path` | `seg/outputs/best.pt` | 焊缝分割模型权重路径 |
+| | `backbone` | `convnext_small.fb_in22k_ft_in1k_384` | 分割模型 `timm` backbone 名称 |
+| | `target_h` / `crop_w` | `512` / `1280` | 滑窗推理高度与窗口宽度（步长默认 `crop_w // 2`） |
+| | `tta` | `true` | 是否开启 3 路 TTA（原图/水平翻转/垂直翻转） |
+| | `threshold` | `0.50` | 分割评测输出二值 mask 的概率阈值 |
+| **`dedup`** | `embedder_ckpt` | `dedup/outputs/best_embedder.pt` | 去重编码器 `WeldEmbedder` 权重路径 |
+| | `baseline_pt` | `dedup/outputs/baseline.pt` | 在线逐张查重用的 1,089 张背景基准库特征文件 |
+| | `backbone` | `convnext_small.fb_in22k_ft_in1k_384` | 编码器 `timm` backbone 名称 |
+| | `seg_threshold` / `strip_pad_px` | `0.45` / `15` | 裁焊缝条带时的分割阈值与上下外扩像素 |
+| | `out_h` / `out_w` / `seq_len` | `160` / `1024` / `48` | 焊缝条带编码尺寸与水平局部序列长度 |
+| | `w_global` | `0.35` | 原始相似度中全局特征权重（序列权重 `1 - w_global = 0.65`） |
+| | `min_overlap` | `0.30` | 水平局部序列滑移匹配的最小重叠比例 |
+| | `csls_k` | `10` | `CSLS` 计算局部平均基准 $r_k$ 的近邻个数 |
+| | `csls_thresh` / `min_sim` | `0.15` / `0.43` | 批量查重有效边阈值（同时满足 `CSLS >= 0.15` 且 `sim >= 0.43`） |
+| | `clustering` | `complete_linkage` | 批量成组策略：`complete_linkage`（全链聚类，支持同组 `>= 2` 张重片）或 `mutual_top1` |
+| **`dedup.online`** | `linkage` | `min` | 逐张查重成组匹配策略：`min`（全链，防滚雪球）或 `mean` |
+| | `csls_thresh` | `0.30` | 配合 `baseline.pt` 在线逐张查重时的 `CSLS` 判重阈值 |
+| | `include_gallery_in_rk` | `true` | 计算 $r_k$ 时是否纳入当前已入库底片特征 |
+| **`service`** | `host` / `port` | `0.0.0.0` / `8027` | Flask 服务监听地址与端口 |
+| | `db_root` | `service/dbs` | 各底片库文件夹与 SQLite（`retrieval.db`）的根目录 |
+| | `poll_interval_sec` | `2.0` | 后台定时任务扫描未查重底片的间隔（秒） |
+| | `batch_limit` | `100` | 单轮后台任务最多处理的未查重底片数 |
+| | `keypoint_max_w` | `1600` | SIFT 3 点关键点提取时的缩放最大宽度（坐标自动映射回原图） |
 
 ---
 
@@ -181,7 +225,7 @@ CUDA_VISIBLE_DEVICES=0 python3 dedup/eval.py \
 
 服务采用「**启动即全量加载预热 + 异步定时批处理**」架构，按 `config.yaml` 的 `service` 段配置运行：
 - 启动时一次性加载 `seg/outputs/best.pt`、`dedup/outputs/best_embedder.pt` 与 `baseline.pt` 到 GPU 并执行 dummy 预热（约 9~11s 就绪）。
-- 后台定时线程每 `2.0s` 扫描所有底片库中 `retrieval_status=0`（或 `images/` 与 `segmentation/` 文件数不一致）的未查重底片，按 `upload_time` 正序每次最多处理 `100` 张：先完成分割（存 `segmentation/*.png`）与 4 向特征提取（存 `features/*.npz`），再在锁外执行全库批量 `CSLS >= 0.09 + Mutual Top-1` 查重，并对每对命中重片在焊缝区域内提取响应最高的 **3 对 SIFT 关键点坐标**写入 SQLite `retrievals` 表，同时更新 `images` 表状态与 `retrieval_time`。
+- 后台定时线程每 `2.0s` 扫描所有底片库中 `retrieval_status=0`（或 `images/` 与 `segmentation/` 文件数不一致）的未查重底片，按 `upload_time` 正序每次最多处理 `100` 张：先完成分割（存 `segmentation/*.png`）与 4 向特征提取（存 `features/*.npz`），再在锁外执行全库批量 `Complete-Linkage` 全链聚类（`CSLS >= 0.15` 且 `sim >= 0.43`，支持同组 `>= 2` 张重片），并对每对命中重片在焊缝区域内提取响应最高的 **3 对 SIFT 关键点坐标**写入 SQLite `retrievals` 表，同时更新 `images` 表状态与 `retrieval_time`。
 
 ### 启动与测试命令
 
@@ -190,7 +234,7 @@ CUDA_VISIBLE_DEVICES=0 python3 dedup/eval.py \
 CUDA_VISIBLE_DEVICES=0 python3 service/app.py
 ```
 
-启动后直接运行根目录 `testapi.ipynb` 即可验证全部 5 个接口（使用 `DATASETS/external` 的 12 张底片，实测 `15.1s` 完成全流程，`TP = 6/6, FP = 0, Precision = 100%, Recall = 100%`）。
+启动后直接运行根目录 `testapi.ipynb` 即可验证全部 5 个接口（基于 `DATASETS/external` 12 张底片增强构造 18 张多图重片测试集，组大小 `2/3/3/4/4/2` 共 20 对 GT，实测 `33.2s` 完成全流程，检出全部 6 组、**`TP = 20/20, FP = 0, Precision = 100%, Recall = 100%`**）。
 
 ### 接口清单（前缀 `/weld/retrieval`）
 

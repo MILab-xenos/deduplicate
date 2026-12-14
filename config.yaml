@@ -33,12 +33,13 @@ dedup:
   out_h: 160
   out_w: 1024
   seq_len: 48
-  # 批量查重（eval.py / eval_pair.ipynb / Flask 定时任务）
+  # 批量查重（Flask 定时任务：Complete-Linkage 全链聚类，支持同组 >= 2 张重片）
   w_global: 0.35
   min_overlap: 0.30
   csls_k: 10
-  csls_thresh: 0.09
-  mutual_top1: true
+  csls_thresh: 0.15
+  min_sim: 0.43
+  clustering: complete_linkage
   # 在线逐张查重（onebyone.ipynb，配合 baseline.pt）
   online:
     linkage: min        # 组匹配策略: min（全链，防滚雪球） / mean（均值）

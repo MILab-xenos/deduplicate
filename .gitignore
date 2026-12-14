@@ -1,10 +1,11 @@
 # Ignore everything at project root by default
 /*
 
-# Only track repo config, README, seg/, dedup/, service/, and testapi.ipynb
+# Only track repo config, README, requirements, seg/, dedup/, service/, and testapi.ipynb
 !.gitignore
 !.gitattributes
 !config.yaml
+!requirements.txt
 !README.md
 !testapi.ipynb
 !seg/

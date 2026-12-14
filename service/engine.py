@@ -162,6 +162,49 @@ def extract_paired_keypoints(
     }
 
 
+def cluster_complete_linkage(
+    csls: np.ndarray,
+    sim: np.ndarray,
+    csls_thresh: float = 0.15,
+    min_sim: float = 0.43,
+) -> Tuple[List[Tuple[int, int]], List[List[int]]]:
+    """Greedy complete-linkage clustering on pairs passing csls >= csls_thresh and sim >= min_sim."""
+    N = csls.shape[0]
+    valid = (csls >= csls_thresh) & (sim >= min_sim)
+    np.fill_diagonal(valid, False)
+
+    edges = [
+        (float(csls[i, j]), i, j)
+        for i in range(N)
+        for j in range(i + 1, N)
+        if valid[i, j]
+    ]
+    edges.sort(reverse=True)
+
+    clusters = {i: [i] for i in range(N)}
+    owner = {i: i for i in range(N)}
+    for _, i, j in edges:
+        ci, cj = owner[i], owner[j]
+        if ci == cj:
+            continue
+        if all(valid[u, v] for u in clusters[ci] for v in clusters[cj]):
+            clusters[ci].extend(clusters[cj])
+            for v in clusters[cj]:
+                owner[v] = ci
+            del clusters[cj]
+
+    groups = [sorted(m) for m in clusters.values() if len(m) >= 2]
+    groups.sort()
+    pairs = [
+        (u, v)
+        for g in groups
+        for idx, u in enumerate(g)
+        for v in g[idx + 1 :]
+    ]
+    pairs.sort()
+    return pairs, groups
+
+
 class WeldRetrievalEngine:
     """Loads seg + dedup models once and runs preprocessing, batch CSLS dedup, and keypoint matching."""
 
@@ -252,7 +295,7 @@ class WeldRetrievalEngine:
 
     @torch.no_grad()
     def batch_dedup_db(self, db_dir: Path) -> List[Dict]:
-        """Run batch CSLS >= 0.09 + Mutual Top-1 across all .npz features in db_dir/features/."""
+        """Run batch CSLS + Complete-Linkage clustering across all .npz features in db_dir/features/."""
         feat_dir = db_dir / "features"
         img_dir = db_dir / "images"
         seg_dir = db_dir / "segmentation"
@@ -298,25 +341,35 @@ class WeldRetrievalEngine:
         csls = 2.0 * sim - rk[:, None] - rk[None, :]
         np.fill_diagonal(csls, -99.0)
 
-        top1 = {i: int(np.argmax(csls[i])) for i in range(N)}
-        th = self.d_cfg["csls_thresh"]
-        use_mut = self.d_cfg.get("mutual_top1", True)
+        th = float(self.d_cfg.get("csls_thresh", 0.15))
+        min_sim = float(self.d_cfg.get("min_sim", 0.43))
+        clustering = self.d_cfg.get("clustering", "complete_linkage")
+
+        if clustering == "complete_linkage":
+            matched_pairs, _ = cluster_complete_linkage(csls, sim, csls_thresh=th, min_sim=min_sim)
+        else:
+            top1 = {i: int(np.argmax(csls[i])) for i in range(N)}
+            use_mut = self.d_cfg.get("mutual_top1", True)
+            matched_pairs = [
+                (i, j)
+                for i in range(N)
+                for j in range(i + 1, N)
+                if csls[i, j] >= th and (not use_mut or (top1[i] == j and top1[j] == i))
+            ]
 
         retrieval_rows = []
-        for i in range(N):
-            for j in range(i + 1, N):
-                if csls[i, j] >= th and (not use_mut or (top1[i] == j and top1[j] == i)):
-                    src_name, tgt_name = names[i], names[j]
-                    coords = extract_paired_keypoints(
-                        img_dir / src_name,
-                        seg_dir / f"{Path(src_name).stem}.png",
-                        img_dir / tgt_name,
-                        seg_dir / f"{Path(tgt_name).stem}.png",
-                        max_w=self.kp_max_w,
-                    )
-                    retrieval_rows.append({
-                        "source_name": src_name,
-                        "target_name": tgt_name,
-                        "paired_coordinates": coords,
-                    })
+        for i, j in matched_pairs:
+            src_name, tgt_name = names[i], names[j]
+            coords = extract_paired_keypoints(
+                img_dir / src_name,
+                seg_dir / f"{Path(src_name).stem}.png",
+                img_dir / tgt_name,
+                seg_dir / f"{Path(tgt_name).stem}.png",
+                max_w=self.kp_max_w,
+            )
+            retrieval_rows.append({
+                "source_name": src_name,
+                "target_name": tgt_name,
+                "paired_coordinates": coords,
+            })
         return retrieval_rows

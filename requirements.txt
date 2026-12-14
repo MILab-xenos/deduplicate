@@ -1,0 +1,23 @@
+# ==============================================================================
+# 焊接 X 光底片分割（seg）、去重（dedup）与 Flask 服务依赖
+# 已验证环境: Python 3.13 + PyTorch 2.11.0 (CUDA)
+# 如需指定 CUDA 版本的 PyTorch，请先按本机驱动从 https://pytorch.org 安装 torch/torchvision
+# ==============================================================================
+
+# --- 核心推理与训练（seg/ & dedup/） ---
+torch>=2.1.0
+torchvision>=0.16.0
+timm>=0.9.2
+numpy>=1.24.0
+opencv-python>=4.8.0
+Pillow>=10.0.0
+PyYAML>=6.0
+
+# --- Flask HTTP 查重服务（service/） ---
+Flask>=3.0.0
+
+# --- Notebook 复现、API 测试与可视化（*.ipynb） ---
+requests>=2.31.0
+matplotlib>=3.8.0
+ipykernel>=6.25.0
+nbconvert>=7.0.0
