@@ -1,8 +1,9 @@
 # 焊接 X 光底片分割与去重项目
 
-本项目包含两个独立子项目：
+本项目包含两个核心算法子项目与一套 Flask 在线查重服务，所有参数统一由 `config.yaml` 管理：
 - `seg/`：焊缝边缘（`weld_edge`）语义分割（二值 mask：`0=背景, 1=焊接边缘`）
 - `dedup/`：重复/复拍焊缝底片检出（基于 `seg` 焊缝条带提取 + 自监督对比编码器 `WeldEmbedder` + `CSLS`）
+- `service/`：基于 Flask + SQLite + 后台定时任务的底片库管理与批量查重 HTTP 服务
 
 ---
 
@@ -10,6 +11,8 @@
 
 ```text
 .
+├── config.yaml                # 推理与服务统一配置（路径、seg/dedup 推理参数、在线阈值、Flask 参数）
+├── testapi.ipynb              # Flask 全部 5 个接口的端到端测试（12 张 external 底片，带实跑输出）
 ├── DATASETS/
 │   ├── data/                  # 原始带标注底片（Ding / small / normal）
 │   ├── data_clean/            # 清洗后的 1:1 整图分割数据集（1,089 对，全部 H < W）
@@ -25,27 +28,34 @@
 │   ├── data/                  # X 光 3 通道增强、保宽比缩放、随机裁剪与增广
 │   ├── model/                 # ConvNeXt-Small FPN + stride=2 skip + 水平滑窗推理
 │   ├── optimization/          # BCE+SoftDice loss、AdamW、cosine decay、EMA
-│   ├── outputs/               # best.pt、train_history.json、eval_metrics.json
+│   ├── outputs/               # best.pt、eval_metrics.json
 │   ├── train.py
 │   └── eval.py
 ├── dedup/                     # 任务二：焊缝底片去重（纯视觉模型，无 MD5 分支）
 │   ├── data/                  # data_duplicate 加载与 data_clean 自监督对比正样本构造
 │   ├── model/                 # WeldEmbedder（ConvNeXt-Small + GeM + 水平序列头）
 │   ├── optimization/          # Symmetric InfoNCE loss、对级 Precision/Recall/F1 计算
-│   ├── outputs/               # best_embedder.pt、eval_metrics.json、pred_pairs.csv
+│   ├── outputs/               # best_embedder.pt、baseline.pt（26.6 MB）、eval_metrics.json
 │   ├── train.py
 │   ├── eval.py
-│   └── eval_pair.ipynb        # 精简查重推理与集成示例（兼容 8/16-bit，上三角矩阵展示）
+│   ├── build_baseline.py      # 从 1,089 张干净分割图生成背景基准库 baseline.pt
+│   ├── eval_pair.ipynb        # 批量/双图查重示例（上三角 sim / CSLS 矩阵，带输出）
+│   └── onebyone.ipynb         # 在线逐张上传成组查重示例（配合 baseline.pt，带输出）
+├── service/                   # Flask 查重服务（默认监听 0.0.0.0:8027）
+│   ├── app.py                 # Flask 路由与后台定时任务线程
+│   ├── engine.py              # 启动全模型预热、分割/提特征(.npz)、批量 CSLS 查重、3 点 SIFT 匹配
+│   └── db.py                  # 底片库目录与 SQLite（retrieval.db）读写操作
 └── ai_cache/                  # 过程日志、抽样可视化图与临时缓存
 ```
 
 ---
 
-## 2. 环境依赖
+## 2. 环境依赖与统一配置
 
-已验证运行环境：Linux、Python `3.13`、PyTorch `2.11 + CUDA`、`timm 0.9.2`、`opencv-python`、`Pillow`、`numpy`。
+已验证运行环境：Linux、Python `3.13`、PyTorch `2.11 + CUDA`、`timm 0.9.2`、`opencv-python`、`Pillow`、`numpy`、`PyYAML`、`Flask`、`requests`。
 
-> 若运行环境无法直连 HuggingFace，下载预训练权重时设置 `HF_ENDPOINT=https://hf-mirror.com`；本地已有缓存后可设置 `HF_HUB_OFFLINE=1` 离线加载。
+> - 若运行环境无法直连 HuggingFace，下载预训练权重时设置 `HF_ENDPOINT=https://hf-mirror.com`；本地已有缓存后可设置 `HF_HUB_OFFLINE=1` 离线加载。
+> - 所有脚本（`seg/*.py`、`dedup/*.py`、`service/app.py`）与 Notebook 均默认读取根目录 `config.yaml`（可通过 `--config` 指定其他配置文件，命令行显式传参会覆盖配置默认值）。
 
 ---
 
@@ -122,7 +132,8 @@ CUDA_VISIBLE_DEVICES=1 python3 seg/eval.py --ckpt seg/outputs/best.pt --tta
   1. `CSLS(i, j) >= 0.09`：确保彼此显著高于各自近邻基准。
   2. `Mutual Top-1`（互为第一名）：图 $i$ 在整行里最高分是图 $j$，**且**图 $j$ 在整行里最高分也是图 $i$。例如 `42_1 <-> 43_1` 虽然 `CSLS = +0.591`，但 `42_1` 第一名是 `42_0`、`43_1` 第一名是 `43_0`，直接被拦截。
 - **业务集成注意**：
-  - **批量入库查重（推荐）**：直接复用 `CSLS >= 0.09 + Mutual Top-1`（见 `dedup/eval.py` 与 `dedup/eval_pair.ipynb`）。若同条焊缝经常有 **3 张及以上**重片，可放宽为 `Mutual Top-2` 或对高分边做连通分量聚类（同时适当提高 `CSLS` 阈值）。
+  - **批量入库查重（推荐）**：直接复用 `CSLS >= 0.09 + Mutual Top-1`（见 `dedup/eval.py`、`dedup/eval_pair.ipynb` 及 `service/app.py`）。若同条焊缝经常有 **3 张及以上**重片，可放宽为 `Mutual Top-2` 或对高分边做连通分量聚类（同时适当提高 `CSLS` 阈值）。
+  - **在线逐张上传查重（冷启动方案）**：通过 `dedup/build_baseline.py` 将 1,089 张无重复干净底片预提取为固定背景基准库 `dedup/outputs/baseline.pt`（`26.61 MB`，只参与算 $r_k$、不触发报警），配合 `dedup/onebyone.ipynb` 中的**全链组维护（`linkage=min`，不拦截重片而是归入同组）+ `csls_thresh=0.30`**，即使业务库仅 1 张图也能稳定查重且无滚雪球（`data_duplicate` 乱序逐张：`Precision=80.0%, Recall=44.0%, max_grp=4`；`external`：`6/6, Precision=100%, Recall=100%`）。
   - **仅输入 2 张图单对直判（无底片库）**：无法算 `CSLS`，直接使用 `compare_pair(img1, img2)["sim"]`，参考阈值 `sim >= 0.60`。
 
 ### 运行命令
@@ -163,3 +174,30 @@ CUDA_VISIBLE_DEVICES=0 python3 dedup/eval.py \
 | 焊缝条带 + ImageNet `ConvNeXt` + `CSLS` | 85.7% | 22.0% | 35.0% | `CSLS` 有效抑制 hubness 误报，但通用预训练特征对焊缝纹理区分度不足 |
 | **v1 自监督 `WeldEmbedder`（`128×768, L=32`，全局 `InfoNCE`）** | **80.33%** | **51.31%** | **62.62%** | 45 epoch 损失 `2.218 -> 0.0033`，4 向对称 + `CSLS` + `Mutual Top-1` 首次双指标达标 |
 | **v2 自监督 `WeldEmbedder`（`160×1024, L=48`，全局 + 局部对齐 `InfoNCE`）** | **80.00%**（高精度档 **87.63%**) | **52.36%**（`44.50%`） | **63.29%** | 45 epoch 损失 `2.397 -> 0.0093`，进一步提升高 Precision 下的召回表现 |
+
+---
+
+## 6. Flask 查重服务（`service/`）与 API 测试
+
+服务采用「**启动即全量加载预热 + 异步定时批处理**」架构，按 `config.yaml` 的 `service` 段配置运行：
+- 启动时一次性加载 `seg/outputs/best.pt`、`dedup/outputs/best_embedder.pt` 与 `baseline.pt` 到 GPU 并执行 dummy 预热（约 9~11s 就绪）。
+- 后台定时线程每 `2.0s` 扫描所有底片库中 `retrieval_status=0`（或 `images/` 与 `segmentation/` 文件数不一致）的未查重底片，按 `upload_time` 正序每次最多处理 `100` 张：先完成分割（存 `segmentation/*.png`）与 4 向特征提取（存 `features/*.npz`），再在锁外执行全库批量 `CSLS >= 0.09 + Mutual Top-1` 查重，并对每对命中重片在焊缝区域内提取响应最高的 **3 对 SIFT 关键点坐标**写入 SQLite `retrievals` 表，同时更新 `images` 表状态与 `retrieval_time`。
+
+### 启动与测试命令
+
+```bash
+# 启动 Flask 查重服务（默认监听 0.0.0.0:8027，可在 config.yaml 修改）
+CUDA_VISIBLE_DEVICES=0 python3 service/app.py
+```
+
+启动后直接运行根目录 `testapi.ipynb` 即可验证全部 5 个接口（使用 `DATASETS/external` 的 12 张底片，实测 `15.1s` 完成全流程，`TP = 6/6, FP = 0, Precision = 100%, Recall = 100%`）。
+
+### 接口清单（前缀 `/weld/retrieval`）
+
+| 接口路径 | 请求方式 | 输入参数 | 返回格式 | 行为说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `/create_db` | `POST` | `db_name` | `{code: 1/-999, msg}` | 创建 `<db_root>/<db_name>/{images,segmentation,features}` 与 SQLite `retrieval.db`（含 `images`、`retrievals` 两表） |
+| `/delete_db` | `POST` | `db_name` | `{code: 1/-999}` | 删除整个底片库目录 |
+| `/insert_image` | `POST` | `db_name`, `image_name`, `file_data`（multipart 文件或 base64） | `{code: 1/0/-999}` | 库不存在返回 `0`；保存原图到 `images/` 并在 `images` 表插入 `retrieval_status=false` 记录，交由后台定时任务查重 |
+| `/delete_image` | `POST` | `db_name`, `image_name` | `{code: 1/-999}` | 同步删除 `images/`、`segmentation/`、`features/` 对应文件及 SQLite `images`、`retrievals` 表记录 |
+| `/query_result` | `POST`/`GET` | `db_name`, `upload_time`（可选，默认空查全库） | `{code: 1/-999, value: {images, retrievals}}` | 返回底片状态列表与重片匹配列表（含 `paired_coordinates: {source: [[x1,y1],...], target: [[x1,y1],...]}`） |

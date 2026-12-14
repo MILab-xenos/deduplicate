@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
+import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -21,15 +22,27 @@ from seg.model import ConvNeXtFPN, predict_sliding_window
 from seg.optimization import compute_dice_np
 
 
+def _resolve(p: str) -> Path:
+    path = Path(p)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--ckpt", type=str, default=str(PROJECT_ROOT / "seg/outputs/best.pt"))
-    parser.add_argument("--datasets_root", type=str, default=str(PROJECT_ROOT / "DATASETS"))
-    parser.add_argument("--split_csv", type=str, default=str(PROJECT_ROOT / "DATASETS/data_clean/split.csv"))
-    parser.add_argument("--out_dir", type=str, default=str(PROJECT_ROOT / "seg/outputs"))
-    parser.add_argument("--tta", action="store_true", default=True)
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config", type=str, default=str(PROJECT_ROOT / "config.yaml"))
+    pre_args, _ = pre.parse_known_args()
+    with open(pre_args.config, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    p_cfg, s_cfg = cfg["paths"], cfg["seg"]
+
+    parser = argparse.ArgumentParser(parents=[pre])
+    parser.add_argument("--ckpt", type=str, default=str(_resolve(s_cfg["ckpt_path"])))
+    parser.add_argument("--datasets_root", type=str, default=str(_resolve(p_cfg.get("datasets_root", "DATASETS"))))
+    parser.add_argument("--split_csv", type=str, default=str(_resolve(p_cfg.get("seg_split_csv", "DATASETS/data_clean/split.csv"))))
+    parser.add_argument("--out_dir", type=str, default=str(_resolve(s_cfg.get("out_dir", "seg/outputs"))))
+    parser.add_argument("--tta", action="store_true", default=s_cfg.get("tta", True))
     parser.add_argument("--no_tta", action="store_false", dest="tta")
-    parser.add_argument("--threshold", type=float, default=0.5)
+    parser.add_argument("--threshold", type=float, default=s_cfg.get("threshold", 0.5))
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

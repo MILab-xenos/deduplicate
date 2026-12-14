@@ -1,0 +1,57 @@
+# ==============================================================================
+# 焊接 X 光底片分割（seg）、去重（dedup）与 Flask 服务推理配置
+# 所有相对路径均相对于项目根目录（config.yaml 所在目录）
+# ==============================================================================
+
+paths:
+  dup_data_dir: DATASETS/data_duplicate
+  external_dir: DATASETS/external
+  external_label_file: DATASETS/external/相同.txt
+  strip_cache_dir: ai_cache/dup_strips
+
+# ------------------------------------------------------------------------------
+# 1. 焊缝边缘分割推理参数（seg/）
+# ------------------------------------------------------------------------------
+seg:
+  ckpt_path: seg/outputs/best.pt
+  backbone: convnext_small.fb_in22k_ft_in1k_384
+  target_h: 512
+  crop_w: 1280
+  tta: true
+  threshold: 0.50
+
+# ------------------------------------------------------------------------------
+# 2. 焊缝底片去重推理参数（dedup/）
+# ------------------------------------------------------------------------------
+dedup:
+  embedder_ckpt: dedup/outputs/best_embedder.pt
+  baseline_pt: dedup/outputs/baseline.pt
+  backbone: convnext_small.fb_in22k_ft_in1k_384
+  # 焊缝条带裁剪与编码尺寸
+  seg_threshold: 0.45
+  strip_pad_px: 15
+  out_h: 160
+  out_w: 1024
+  seq_len: 48
+  # 批量查重（eval.py / eval_pair.ipynb / Flask 定时任务）
+  w_global: 0.35
+  min_overlap: 0.30
+  csls_k: 10
+  csls_thresh: 0.09
+  mutual_top1: true
+  # 在线逐张查重（onebyone.ipynb，配合 baseline.pt）
+  online:
+    linkage: min        # 组匹配策略: min（全链，防滚雪球） / mean（均值）
+    csls_thresh: 0.30   # 带跨库 baseline.pt 时等效 80% Precision 的阈值
+    include_gallery_in_rk: true
+
+# ------------------------------------------------------------------------------
+# 3. Flask 查重服务参数（service/app.py）
+# ------------------------------------------------------------------------------
+service:
+  host: 0.0.0.0
+  port: 8027
+  db_root: service/dbs
+  poll_interval_sec: 2.0   # 后台定时扫描未查重底片间隔（秒）
+  batch_limit: 100         # 单轮定时任务最多处理的未查重底片数
+  keypoint_max_w: 1600     # SIFT 关键点提取时的最大宽（坐标自动映射回原图）

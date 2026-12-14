@@ -12,6 +12,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -104,18 +105,30 @@ def compute_similarity_matrix(model: WeldEmbedder, strips, out_h: int, out_w: in
     return comb.cpu().numpy()
 
 
+def _resolve(p: str) -> Path:
+    path = Path(p)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--data_dir", type=str, default=str(PROJECT_ROOT / "DATASETS/data_duplicate"))
-    parser.add_argument("--seg_ckpt", type=str, default=str(PROJECT_ROOT / "seg/outputs/best.pt"))
-    parser.add_argument("--embedder_ckpt", type=str, default=str(PROJECT_ROOT / "dedup/outputs/best_embedder.pt"))
-    parser.add_argument("--strip_cache", type=str, default=str(PROJECT_ROOT / "ai_cache/dup_strips"))
-    parser.add_argument("--out_dir", type=str, default=str(PROJECT_ROOT / "dedup/outputs"))
-    parser.add_argument("--w_global", type=float, default=0.35)
-    parser.add_argument("--csls_k", type=int, default=10)
-    parser.add_argument("--mutual_top1", action="store_true", default=True)
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config", type=str, default=str(PROJECT_ROOT / "config.yaml"))
+    pre_args, _ = pre.parse_known_args()
+    with open(pre_args.config, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    p_cfg, s_cfg, d_cfg = cfg["paths"], cfg["seg"], cfg["dedup"]
+
+    parser = argparse.ArgumentParser(parents=[pre])
+    parser.add_argument("--data_dir", type=str, default=str(_resolve(p_cfg.get("dup_data_dir", "DATASETS/data_duplicate"))))
+    parser.add_argument("--seg_ckpt", type=str, default=str(_resolve(s_cfg["ckpt_path"])))
+    parser.add_argument("--embedder_ckpt", type=str, default=str(_resolve(d_cfg["embedder_ckpt"])))
+    parser.add_argument("--strip_cache", type=str, default=str(_resolve(p_cfg.get("strip_cache_dir", "ai_cache/dup_strips"))))
+    parser.add_argument("--out_dir", type=str, default=str(_resolve(d_cfg.get("out_dir", "dedup/outputs"))))
+    parser.add_argument("--w_global", type=float, default=d_cfg["w_global"])
+    parser.add_argument("--csls_k", type=int, default=d_cfg["csls_k"])
+    parser.add_argument("--mutual_top1", action="store_true", default=d_cfg.get("mutual_top1", True))
     parser.add_argument("--no_mutual_top1", action="store_false", dest="mutual_top1")
-    parser.add_argument("--target_precision", type=float, default=0.82)
+    parser.add_argument("--target_precision", type=float, default=d_cfg.get("target_precision", 0.80))
     args = parser.parse_args()
 
     os.environ["HF_HUB_OFFLINE"] = "1"

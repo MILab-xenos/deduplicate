@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
+import yaml
 from torch.utils.data import DataLoader
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -63,20 +64,32 @@ def evaluate_val(model, val_ds, win_w: int = 1024, stride: int = 512, tta: bool 
     return mean_dice, sub_dice
 
 
+def _resolve(p: str) -> Path:
+    path = Path(p)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--datasets_root", type=str, default=str(PROJECT_ROOT / "DATASETS"))
-    parser.add_argument("--split_csv", type=str, default=str(PROJECT_ROOT / "DATASETS/data_clean/split.csv"))
-    parser.add_argument("--out_dir", type=str, default=str(PROJECT_ROOT / "seg/outputs"))
-    parser.add_argument("--backbone", type=str, default="convnext_small.fb_in22k_ft_in1k_384")
-    parser.add_argument("--target_h", type=int, default=384)
-    parser.add_argument("--crop_w", type=int, default=1024)
-    parser.add_argument("--epochs", type=int, default=60)
-    parser.add_argument("--batch_size", type=int, default=16)
-    parser.add_argument("--backbone_lr", type=float, default=6e-5)
-    parser.add_argument("--head_lr", type=float, default=2.5e-4)
-    parser.add_argument("--eval_every", type=int, default=2)
-    parser.add_argument("--seed", type=int, default=42)
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config", type=str, default=str(PROJECT_ROOT / "config.yaml"))
+    pre_args, _ = pre.parse_known_args()
+    with open(pre_args.config, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    p_cfg, s_cfg = cfg["paths"], cfg["seg"]
+
+    parser = argparse.ArgumentParser(parents=[pre])
+    parser.add_argument("--datasets_root", type=str, default=str(_resolve(p_cfg.get("datasets_root", "DATASETS"))))
+    parser.add_argument("--split_csv", type=str, default=str(_resolve(p_cfg.get("seg_split_csv", "DATASETS/data_clean/split.csv"))))
+    parser.add_argument("--out_dir", type=str, default=str(_resolve(s_cfg.get("out_dir", "seg/outputs"))))
+    parser.add_argument("--backbone", type=str, default=s_cfg.get("backbone", "convnext_small.fb_in22k_ft_in1k_384"))
+    parser.add_argument("--target_h", type=int, default=s_cfg.get("target_h", 512))
+    parser.add_argument("--crop_w", type=int, default=s_cfg.get("crop_w", 1280))
+    parser.add_argument("--epochs", type=int, default=s_cfg.get("epochs", 40))
+    parser.add_argument("--batch_size", type=int, default=s_cfg.get("batch_size", 12))
+    parser.add_argument("--backbone_lr", type=float, default=s_cfg.get("backbone_lr", 6e-5))
+    parser.add_argument("--head_lr", type=float, default=s_cfg.get("head_lr", 2.5e-4))
+    parser.add_argument("--eval_every", type=int, default=s_cfg.get("eval_every", 2))
+    parser.add_argument("--seed", type=int, default=s_cfg.get("seed", 42))
     args = parser.parse_args()
 
     seed_everything(args.seed)

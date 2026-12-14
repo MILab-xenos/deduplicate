@@ -1,12 +1,18 @@
 # Ignore everything at project root by default
 /*
 
-# Only track repo config, README, seg/, and dedup/
+# Only track repo config, README, seg/, dedup/, service/, and testapi.ipynb
 !.gitignore
 !.gitattributes
+!config.yaml
 !README.md
+!testapi.ipynb
 !seg/
 !dedup/
+!service/
+
+# Ignore runtime Flask DB storage
+service/dbs/
 
 # Only track .pt checkpoints inside outputs/
 seg/outputs/*

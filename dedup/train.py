@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
+import yaml
 from torch.utils.data import DataLoader
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -53,20 +54,32 @@ def gather_aligned_tokens(s1: torch.Tensor, s2: torch.Tensor, spans: torch.Tenso
     return torch.cat(q1_list, dim=0), torch.cat(q2_list, dim=0)
 
 
+def _resolve(p: str) -> Path:
+    path = Path(p)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--datasets_root", type=str, default=str(PROJECT_ROOT / "DATASETS"))
-    parser.add_argument("--split_csv", type=str, default=str(PROJECT_ROOT / "DATASETS/data_clean/split.csv"))
-    parser.add_argument("--out_dir", type=str, default=str(PROJECT_ROOT / "dedup/outputs"))
-    parser.add_argument("--backbone", type=str, default="convnext_small.fb_in22k_ft_in1k_384")
-    parser.add_argument("--out_h", type=int, default=160)
-    parser.add_argument("--out_w", type=int, default=1024)
-    parser.add_argument("--seq_len", type=int, default=48)
-    parser.add_argument("--epochs", type=int, default=45)
-    parser.add_argument("--batch_size", type=int, default=36)
-    parser.add_argument("--lr", type=float, default=1.5e-4)
-    parser.add_argument("--temperature", type=float, default=0.05)
-    parser.add_argument("--seed", type=int, default=42)
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config", type=str, default=str(PROJECT_ROOT / "config.yaml"))
+    pre_args, _ = pre.parse_known_args()
+    with open(pre_args.config, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    p_cfg, d_cfg = cfg["paths"], cfg["dedup"]
+
+    parser = argparse.ArgumentParser(parents=[pre])
+    parser.add_argument("--datasets_root", type=str, default=str(_resolve(p_cfg.get("datasets_root", "DATASETS"))))
+    parser.add_argument("--split_csv", type=str, default=str(_resolve(p_cfg.get("seg_split_csv", "DATASETS/data_clean/split.csv"))))
+    parser.add_argument("--out_dir", type=str, default=str(_resolve(d_cfg.get("out_dir", "dedup/outputs"))))
+    parser.add_argument("--backbone", type=str, default=d_cfg.get("backbone", "convnext_small.fb_in22k_ft_in1k_384"))
+    parser.add_argument("--out_h", type=int, default=d_cfg.get("out_h", 160))
+    parser.add_argument("--out_w", type=int, default=d_cfg.get("out_w", 1024))
+    parser.add_argument("--seq_len", type=int, default=d_cfg.get("seq_len", 48))
+    parser.add_argument("--epochs", type=int, default=d_cfg.get("epochs", 45))
+    parser.add_argument("--batch_size", type=int, default=d_cfg.get("batch_size", 36))
+    parser.add_argument("--lr", type=float, default=d_cfg.get("lr", 1.5e-4))
+    parser.add_argument("--temperature", type=float, default=d_cfg.get("temperature", 0.05))
+    parser.add_argument("--seed", type=int, default=d_cfg.get("seed", 42))
     args = parser.parse_args()
 
     os.environ["HF_HUB_OFFLINE"] = "1"
